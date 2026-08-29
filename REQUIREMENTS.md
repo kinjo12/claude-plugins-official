@@ -49,6 +49,12 @@ type Access = {
 7. **[HIGH] Bot間メンション往復の無限ループ対策を実装する。** `isMentioned()`（`server.ts:296-309`付近）は「自分の投稿への返信」もメンション扱いにするため、Vance↔Virgilが互いに返信し合うと双方で永久に`requireMention`を満たしてしまう。対策として、**チャンネルごとにBot発信メッセージの受理件数をスライディングウィンドウでカウントし、一定件数（例: 60秒間に10件）を超えたら以降のBot発信メッセージを一時的にドロップしてstderrに1回だけ警告ログを出す**、簡易サーキットブレーカーを`messageCreate`ハンドラに追加する。人間からのメッセージはこのカウントの対象外。
 8. `readAccessFile()`/`defaultAccess()`にも新フィールド（`allowBots`, `allowedBotIds`）のパース・デフォルト値を追加する。**これを怠ると、次回`saveAccess()`実行時に新フィールドが黙って消える**（`readAccessFile`は既存フィールドを明示列挙してパースしているため）。見落としやすいので必ずチェックリストに入れる。
 9. `/discord:access`スキル（`external_plugins/discord/skills/access/SKILL.md`）に`bot-allow <senderId>` / `bot-remove <senderId>`サブコマンドを追加し、`allowedBotIds`を編集できるようにする。**`allowBots`の有効化は既存の`set`コマンド経由にする場合、`SKILL.md`内の許可キー一覧（現状`ackReaction`/`replyToMode`/`textChunkLimit`/`chunkMode`/`mentionPatterns`に限定、`SKILL.md:109-117`付近）に`allowBots`を追加しないと動作しない。** これもDoDの必須項目とする。
+10. **Bot間の会話ループ防止規約を、`server.ts:455-465`付近のMCP `instructions`配列（`plugin:discord:discord`として全セッションに自動注入される、実質的な「使い方ドキュメント」）に追記する。** SKILL.mdや個々のエージェントの人格文書（`docs/agents/vance.md`等）ではなく、ここに書く理由: このMCPサーバーに接続する**すべてのBotアイデンティティ（Vance・Virgilに限らず将来追加されるものも含む）が、セッション開始時に自動的に読む**唯一の場所だから。片方のエージェントの文書にだけ書いても双方向の規約として機能しない。
+    追加する内容（既存の英語の箇条書きに合わせて英語で追記。文面はこの通りでなくてよいが、以下の要件を満たすこと）:
+    - Bot同士のやり取りで、**妥当な返信を受け取った、またはこれ以上有益な返信が来る見込みがないと判断した場合、返信の末尾に固定のセンチネル文字列（例: `[NO-REPLY-NEEDED]`）を付ける**こと
+    - **受信したBot発信メッセージがこのセンチネルで終わっていた場合、内容に関わらず返信しない**こと
+    - この規約は`allowBots`が有効なときのみ意味を持つが、instructions自体は`allowBots`の値に関わらず常に表示されてよい（読んでも実害はない）
+    - 技術要件7（サーキットブレーカー）はこの規約が守られなかった場合の保険であり、この規約があるからといってサーキットブレーカーの実装を省略してはならない
 
 ## 実データ（適用時に使用する値）
 
@@ -86,6 +92,7 @@ type Access = {
    - `allowedBotIds`指定時、リストにないBotは許可されない
    - Botの`y xxxxx`/`n xxxxx`形式の投稿が権限応答として処理されない（技術要件5の確認）
    - 一定件数を超えたBot発信メッセージの連続受理がドロップされる（技術要件7の確認）
+   - MCP `instructions`にBot間ループ防止規約（技術要件10）が追記されている
 4. 変更差分がブランチ`fix/allow-bot-messages-vectorhire`にコミットされ、`origin`（`kinjo12/claude-plugins-official`）にpush済み
 5. 上記「適用先について」の各ファイル・access.jsonへの**具体的な適用手順（コピーコマンド、JSON差分）**をこのディレクトリに`APPLY.md`としてまとめてある（実行はしない。手順の用意まで）
 
