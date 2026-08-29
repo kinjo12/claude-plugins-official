@@ -43,11 +43,22 @@ Arguments passed: `$ARGUMENTS`
       "createdAt": <ms>, "expiresAt": <ms>
     }
   },
-  "mentionPatterns": ["@mybot"]
+  "mentionPatterns": ["@mybot"],
+  "allowBots": false,
+  "allowedBotIds": []
 }
 ```
 
 Missing file = `{dmPolicy:"pairing", allowFrom:[], groups:{}, pending:{}}`.
+
+`allowBots`/`allowedBotIds` (VectorHire fork addition) gate whether bot-authored
+messages reach the normal group `allowFrom`/`requireMention` checks at all —
+see `bot-allow`/`bot-remove` below. Both fields must be their real JSON types
+(`allowBots` a boolean, `allowedBotIds` an array of strings) — a hand-typed
+value of the wrong shape (e.g. a bare string instead of an array) is treated
+by the server as unset, which fails secure (rejects every bot), never open.
+Bot DMs are always rejected regardless of these settings — only guild/thread
+channels can allow bot senders.
 
 ---
 
@@ -106,17 +117,47 @@ Parse `$ARGUMENTS` (space-separated). If empty or unrecognized, show status.
 
 1. Read, `delete groups[<channelId>]`, write.
 
+### `bot-allow <senderId>`
+
+VectorHire fork addition. Adds `<senderId>` (a Discord bot's numeric user
+ID) to `allowedBotIds`, so its messages can reach the normal group gate
+(`allowFrom`/`requireMention`) instead of being dropped outright.
+
+1. Read access.json (create default if missing).
+2. If `allowedBotIds` is missing or not an array, replace it with `[]` first
+   (don't trust a malformed existing value — see the note on types above).
+3. Add `<senderId>` to `allowedBotIds` (dedupe).
+4. Write back.
+5. Confirm, and if `allowBots` is not `true`, tell the user this ID is now
+   allowlisted but bots are still blocked overall until they also run
+   `set allowBots true` — adding an ID alone does not open the gate.
+
+Note: this only controls the allowlist. Enabling bot messages at all still
+requires `set allowBots true` (below) — treat that as a separate, deliberate
+step, not something this subcommand does implicitly.
+
+### `bot-remove <senderId>`
+
+1. Read, filter `allowedBotIds` to exclude `<senderId>` (treat a missing or
+   malformed `allowedBotIds` as already-empty), write.
+2. Confirm.
+
 ### `set <key> <value>`
 
 Delivery/UX config. Supported keys: `ackReaction`, `replyToMode`,
-`textChunkLimit`, `chunkMode`, `mentionPatterns`. Validate types:
+`textChunkLimit`, `chunkMode`, `mentionPatterns`, `allowBots`. Validate types:
 - `ackReaction`: string (emoji) or `""` to disable
 - `replyToMode`: `off` | `first` | `all`
 - `textChunkLimit`: number
 - `chunkMode`: `length` | `newline`
 - `mentionPatterns`: JSON array of regex strings
+- `allowBots`: `true` | `false` (VectorHire fork addition — write the real
+  JSON boolean, not the string `"true"`/`"false"`; the server treats
+  anything that isn't a literal boolean as unset, which fails secure)
 
-Read, set the key, write, confirm.
+Read, set the key, write, confirm. When setting `allowBots` to `true`, if
+`allowedBotIds` is empty, warn the user that no bots will actually get
+through yet — it still needs at least one entry via `bot-allow`.
 
 ---
 
