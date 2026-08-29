@@ -21,10 +21,12 @@ Anthropic公式Discordプラグイン（`anthropics/claude-plugins-official`、`
 
 ## スコープ
 
-- 変更対象は `external_plugins/discord/server.ts` の1ファイルのみ。他プラグイン（telegram等）・他ディレクトリには一切手を入れない。
+- 変更対象は `external_plugins/discord/server.ts` と `external_plugins/discord/skills/access/SKILL.md` の2ファイル。他プラグイン（telegram等）・他ディレクトリには一切手を入れない。
 - 目的はVectorHireのVance/Virgilという**2つのBotアイデンティティ間**の通信を成立させることに限定する。不特定多数のBotを無条件に許可する設計にはしない。
 
 ## 技術要件
+
+> **2026-08-30改訂**: `architect`・`security-reviewer`エージェントによる査読を実施し、初版の設計に重大な見落とし（Botによる権限応答の自動承認悪用）とfail-open設計（`allowedBotIds`未指定時の全Bot許可）を検出。以下は査読を反映した版。
 
 `Access`型に以下を追加する（PR #3502 / Issue #1679 の設計を踏襲。chenjr0719氏の実例（`chenjr0719/claude-plugins-official` branch `fix/allow-bot-messages`）は「自己エコー以外の全Bot許可」という簡易版で、Bot DMも通してしまう欠陥があるため**採用しない**——それがPR #3502で明示的にペアリングループ攻撃対策としてBot DMを一律遮断している理由）:
 
@@ -32,7 +34,7 @@ Anthropic公式Discordプラグイン（`anthropics/claude-plugins-official`、`
 type Access = {
   // ...既存フィールド...
   allowBots?: boolean       // デフォルトfalse。opt-in。
-  allowedBotIds?: string[]  // allowBots=true時、許可するBotのユーザーIDを限定。未指定/空なら全Bot許可（非推奨）。
+  allowedBotIds?: string[]  // allowBots=true時に許可するBotのユーザーIDのみを通す。未指定/空配列は「全Bot拒否」（fail-secure）。「全Bot許可」にしてはならない。
 }
 ```
 
@@ -41,10 +43,12 @@ type Access = {
 1. **自己エコーガードを明示的に追加**する（現状は`if (msg.author.bot) return`が偶然この役割も兼ねているため、フィルタを緩めるなら明示的な代替が必須）: `if (client.user && msg.author.id === client.user.id) return`
 2. Bot発信のメッセージは、**`access.allowBots`がtrueの場合のみ**先に進める。
 3. **Bot DMは`allowBots`の値に関わらず常に遮断する**（`msg.channel.type === ChannelType.DM`）。理由: DM経路の`gate()`はpairingコード発行を伴い、Botが無制限にpairingコードを消費・生成できてしまうとDoS/ペアリングループの温床になる（`pending`は最大3件までしかキャップされていない）。
-4. `allowedBotIds`が指定されている場合、そこに含まれないBotのメッセージは（DM以外でも）破棄する。
-5. ここを通過したメッセージは、**既存の`gate()`（`groupAllowFrom`・`requireMention`）にそのまま流す**（第二の防御層として維持。新設のBot向け特別扱いはしない）。
-6. `readAccessFile()`/`defaultAccess()`にも新フィールドのパース・デフォルト値を追加する。
-7. `/discord:access`スキル（`skills/access/SKILL.md`）に`bot-allow <senderId>` / `bot-remove <senderId>`サブコマンドを追加し、`allowedBotIds`を編集できるようにする。`allowBots`の有効化は`set allowBots true`のような既存の`set`コマンド経由でよい。
+4. **`allowedBotIds`に含まれないBotのメッセージは常に破棄する。未指定・空配列も「拒否」として扱う（fail-secure。fail-openにしない）。** webhook経由の投稿も`author.bot === true`になるため、このチェックで自動的に対象外になることを確認する。
+5. **[CRITICAL] `handleInbound`内の権限応答インターセプト（`PERMISSION_REPLY_RE`、`server.ts:833-848`付近）は、送信者がBotの場合は絶対に発火させない。** 現状のコメントに「sender is already gate()-approved at this point... so we trust the reply」とある通り、gate()通過＝信頼という前提で`notifications/claude/channel/permission`を無条件発火しており、Botを通す設計に変えると**ピアBotがツール実行の許可/拒否を自動承認できてしまう**。`msg.author.bot`が真の場合はこの分岐そのものをスキップし、通常のチャットメッセージとして扱う（＝人間からの応答のみを許可応答として信頼する）。
+6. ここを通過したメッセージは、既存の`gate()`（`groupAllowFrom`・`requireMention`）にそのまま流す。**ただし現状、対象チャンネル`1541784716410232835`の`groupAllowFrom`はVance・Virgil双方の`access.json`で空配列であり、`server.ts:287`（`groupAllowFrom.length > 0 &&...`）の条件により送信者チェックは実質無効。gate()を強固な第二防御層として扱わないこと。** 実装時は、Vance/Virgilの`access.json`の`groups["1541784716410232835"].allowFrom`に双方のBot ID（および既存の人間のID）を明示的に設定する変更もAPPLY.mdの手順に含める（defense in depth）。
+7. **[HIGH] Bot間メンション往復の無限ループ対策を実装する。** `isMentioned()`（`server.ts:296-309`付近）は「自分の投稿への返信」もメンション扱いにするため、Vance↔Virgilが互いに返信し合うと双方で永久に`requireMention`を満たしてしまう。対策として、**チャンネルごとにBot発信メッセージの受理件数をスライディングウィンドウでカウントし、一定件数（例: 60秒間に10件）を超えたら以降のBot発信メッセージを一時的にドロップしてstderrに1回だけ警告ログを出す**、簡易サーキットブレーカーを`messageCreate`ハンドラに追加する。人間からのメッセージはこのカウントの対象外。
+8. `readAccessFile()`/`defaultAccess()`にも新フィールド（`allowBots`, `allowedBotIds`）のパース・デフォルト値を追加する。**これを怠ると、次回`saveAccess()`実行時に新フィールドが黙って消える**（`readAccessFile`は既存フィールドを明示列挙してパースしているため）。見落としやすいので必ずチェックリストに入れる。
+9. `/discord:access`スキル（`external_plugins/discord/skills/access/SKILL.md`）に`bot-allow <senderId>` / `bot-remove <senderId>`サブコマンドを追加し、`allowedBotIds`を編集できるようにする。**`allowBots`の有効化は既存の`set`コマンド経由にする場合、`SKILL.md`内の許可キー一覧（現状`ackReaction`/`replyToMode`/`textChunkLimit`/`chunkMode`/`mentionPatterns`に限定、`SKILL.md:109-117`付近）に`allowBots`を追加しないと動作しない。** これもDoDの必須項目とする。
 
 ## 実データ（適用時に使用する値）
 
@@ -61,24 +65,29 @@ type Access = {
 
 さらに、Vance/Virgilそれぞれの`access.json`にも設定追加が必要:
 
-- Vance: `C:\Users\kk\.claude\channels\discord-em\access.json` → `allowedBotIds: ["1541780158879371274"]`
-- Virgil: `C:\Users\kk\.claude\channels\discord\access.json` → `allowedBotIds: ["1543058132794605649"]`
+- Vance: `C:\Users\kk\.claude\channels\discord-em\access.json` → `allowedBotIds: ["1541780158879371274"]`、`groups["1541784716410232835"].allowFrom`にVirgilのIDを追加（defense in depth、技術要件6参照）
+- Virgil: `C:\Users\kk\.claude\channels\discord\access.json` → `allowedBotIds: ["1543058132794605649"]`、`groups["1541784716410232835"].allowFrom`にVanceのIDを追加
 
-**このクローン内でのビルド・型チェックが通ることは「完了」ではない。** 上記2ファイルへの適用と、両者の`access.json`更新まで含めて初めて機能する。
+**`skills/access/SKILL.md`の実際のロード元パスは未確認。** `server.ts`と同様に`plugins/cache/...`と`plugins/marketplaces/...`の2箇所に複製が存在するかどうか、実装エージェントが着手時に実機で確認し、`APPLY.md`に反映すること（未確認のまま「server.tsの2箇所だけ直せばよい」と決め打ちしない）。
+
+**このクローン内でのビルド・型チェックが通ることは「完了」ではない。** 上記の適用と、両者の`access.json`更新まで含めて初めて機能する。
 
 ## 開発完了条件（Definition of Done）
 
 以下を満たしたら、**このクローン内での作業としては完了**とする（実際の適用・再起動・Virgilとの疎通テストは別項、後述）:
 
-1. `external_plugins/discord/server.ts`に上記技術要件の変更が反映されている
-2. `skills/access/SKILL.md`に`bot-allow`/`bot-remove`サブコマンドが追加されている
-3. TDD原則（グローバルルール`development-workflow.md`参照。このリポジトリに既存のテストがあれば、新規動作についても同水準のテストを追加する）に沿って検証されている。少なくとも以下がロジックとして説明可能であること:
+1. `external_plugins/discord/server.ts`に技術要件1〜8の変更が反映されている（特に5のPERMISSION_REPLY_RE除外、7のループ対策、8のフィールド消失対策を見落とさないこと）
+2. `external_plugins/discord/skills/access/SKILL.md`に`bot-allow`/`bot-remove`サブコマンドが追加され、かつ`set`コマンドの許可キー一覧に`allowBots`が追加されている（技術要件9）
+3. 以下がテストコード、またはこのリポジトリに既存のテスト基盤が無い場合は最低限の再現手順つきの検証ログとして示されていること（「ロジックとして説明可能」だけでは不可。実際に実行して確認した証跡を残す）:
    - 自己エコーが確実にブロックされる
    - `allowBots=false`（デフォルト）時は既存動作から一切変化がない
    - `allowBots=true`でもBot DMは遮断される
+   - `allowedBotIds`が未指定/空配列のとき、Botメッセージが一切通らない（fail-secureの確認）
    - `allowedBotIds`指定時、リストにないBotは許可されない
+   - Botの`y xxxxx`/`n xxxxx`形式の投稿が権限応答として処理されない（技術要件5の確認）
+   - 一定件数を超えたBot発信メッセージの連続受理がドロップされる（技術要件7の確認）
 4. 変更差分がブランチ`fix/allow-bot-messages-vectorhire`にコミットされ、`origin`（`kinjo12/claude-plugins-official`）にpush済み
-5. 上記「適用先について」の2ファイル・2 access.jsonへの**具体的な適用手順（コピーコマンド、JSON差分）**をこのディレクトリに`APPLY.md`としてまとめてある（実行はしない。手順の用意まで）
+5. 上記「適用先について」の各ファイル・access.jsonへの**具体的な適用手順（コピーコマンド、JSON差分）**をこのディレクトリに`APPLY.md`としてまとめてある（実行はしない。手順の用意まで）
 
 ## 適用・疎通テスト（担当エージェントの完了条件には含めない — Kinjo/Vanceがレビューの上で実施）
 

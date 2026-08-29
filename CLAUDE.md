@@ -24,8 +24,8 @@
 
 - `REQUIREMENTS.md`に書かれた適用先（`~/.claude/plugins/cache/...`、`~/.claude/plugins/marketplaces/...`、Vance/Virgilの`access.json`）を**このセッションから直接書き換えない**。それはこのクローンの外にあるVance/Virgilの実行環境であり、適用はレビュー後に別途行う。
 - `upstream`（`anthropics/claude-plugins-official`）へのPR作成・push は行わない。
-- `external_plugins/discord/server.ts`以外のファイル（他プラグインのソース等）は変更しない。
-- スコープを広げない。「ついでに直せそうな箇所」を見つけても、`REQUIREMENTS.md`に無い変更はしない。
+- 変更してよいのは`external_plugins/discord/server.ts`と`external_plugins/discord/skills/access/SKILL.md`の2ファイルのみ。他プラグインのソース等、それ以外のファイルは変更しない。
+- スコープを広げない。「ついでに直せそうな箇所」を見つけても、`REQUIREMENTS.md`に無い変更はしない。ただし`REQUIREMENTS.md`の技術要件5（権限応答インターセプトのBot除外）・7（ループ対策）は必須要件であり、「ついでの変更」ではない——見落とさないこと。
 
 ## 完了時
 
